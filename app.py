@@ -110,6 +110,7 @@ def extraire_paniers(d, nom_fichier):
 
     return None, f'{nom_fichier} : format non reconnu. Colonnes : {list(d.columns[:10])}'
 
+infos = []
 bilan, details = [], {}
 for f in fichiers:
     d = lire_csv_auto(f)
@@ -117,7 +118,7 @@ for f in fichiers:
     if paniers is None:
         st.warning(info)
         continue
-    st.caption(info)
+    infos.append(info)
 
     te = TransactionEncoder()
     X = pd.DataFrame(te.fit_transform(paniers), columns=te.columns_)
@@ -152,6 +153,11 @@ for f in fichiers:
 
 if not bilan:
     st.stop()
+
+if infos:
+    with st.expander(f'Détails de chargement ({len(infos)} jeux)'):
+        for msg in infos:
+            st.write(f'- {msg}')
 
 tableau = pd.DataFrame(bilan).set_index('Jeu')
 st.dataframe(tableau, width='stretch')
