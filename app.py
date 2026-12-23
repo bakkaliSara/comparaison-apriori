@@ -67,7 +67,7 @@ def extraire_paniers(d, nom_fichier):
             if items:
                 paniers.append(sorted(items))
         if paniers:
-            return paniers, f'{nom_fichier} : transactions ({t_col}, {p_col}).'
+            return paniers
 
     if p_col and not t_col:
         paniers = []
@@ -80,7 +80,7 @@ def extraire_paniers(d, nom_fichier):
             if items:
                 paniers.append(sorted(items))
         if paniers:
-            return paniers, f'{nom_fichier} : listes par ligne ({p_col}).'
+            return paniers
 
     id_col = cols.get('ticket') or cols.get('id')
     candidats = [c for c in d.columns if str(c).strip().lower() not in COLONNES_META and c != id_col]
@@ -106,19 +106,17 @@ def extraire_paniers(d, nom_fichier):
         ]
         paniers = [p for p in paniers if p]
         if paniers:
-            return paniers, f'{nom_fichier} : matrice binaire ({len(binaires)} articles).'
+            return paniers
 
-    return None, f'{nom_fichier} : format non reconnu. Colonnes : {list(d.columns[:10])}'
+    st.warning(f'{nom_fichier} : format non reconnu. Colonnes : {list(d.columns[:10])}')
+    return None
 
-infos = []
 bilan, details = [], {}
 for f in fichiers:
     d = lire_csv_auto(f)
-    paniers, info = extraire_paniers(d, f.name)
-    if paniers is None:
-        st.warning(info)
+    paniers = extraire_paniers(d, f.name)
+    if not paniers:
         continue
-    infos.append(info)
 
     te = TransactionEncoder()
     X = pd.DataFrame(te.fit_transform(paniers), columns=te.columns_)
@@ -153,11 +151,6 @@ for f in fichiers:
 
 if not bilan:
     st.stop()
-
-if infos:
-    with st.expander(f'Détails de chargement ({len(infos)} jeux)'):
-        for msg in infos:
-            st.write(f'- {msg}')
 
 tableau = pd.DataFrame(bilan).set_index('Jeu')
 st.dataframe(tableau, width='stretch')
