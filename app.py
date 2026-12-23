@@ -120,4 +120,49 @@ for f in fichiers:
         durees = []
         for _ in range(5):
             t0 = time.perf_counter()
-            motifs[nom] = algo(X, min_support
+            motifs[nom] = algo(X, min_support=sup, max_len=longueur, use_colnames=True)
+            durees.append(time.perf_counter() - t0)
+        temps[nom] = round(sorted(durees)[2] * 1000, 2)
+
+    a, b = motifs['Apriori'], motifs['FP-Growth']
+    pareil = dict(zip(a.itemsets, a.support.round(8))) == dict(zip(b.itemsets, b.support.round(8)))
+    r = (
+        association_rules(a, num_itemsets=len(X), metric='confidence', min_threshold=conf)
+        if len(a)
+        else pd.DataFrame()
+    )
+    nom_jeu = f.name.removesuffix('.csv')
+    bilan.append({
+        'Jeu': nom_jeu,
+        'Tickets': len(X),
+        'Motifs': len(a),
+        'Règles': len(r),
+        'Apriori (ms)': temps['Apriori'],
+        'FP-Growth (ms)': temps['FP-Growth'],
+        'Identiques': 'Oui' if pareil else 'Non',
+    })
+    details[nom_jeu] = r
+
+if not bilan:
+    st.stop()
+
+tableau = pd.DataFrame(bilan).set_index('Jeu')
+st.dataframe(tableau, width='stretch')
+
+st.subheader('Temps d’exécution (ms)')
+st.bar_chart(tableau[['Apriori (ms)', 'FP-Growth (ms)']], stack=False)
+
+st.subheader('Règles d’un jeu')
+choix = st.selectbox('Jeu', list(details))
+r = details[choix]
+if r.empty:
+    st.info('Aucune règle avec ces seuils.')
+else:
+    r = r.sort_values('lift', ascending=False)
+    for col in ['antecedents', 'consequents']:
+        r[col] = r[col].apply(lambda s: ', '.join(sorted(s)))
+    st.dataframe(
+        r[['antecedents', 'consequents', 'support', 'confidence', 'lift']],
+        hide_index=True,
+        width='stretch',
+    )
