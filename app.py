@@ -14,7 +14,7 @@ longueur = st.sidebar.slider('Longueur maximale', 2, 5, 3)
 conf = st.sidebar.slider('Confiance minimale', 0.10, 0.95, 0.40, 0.05)
 
 fichiers = st.file_uploader(
-    'Choisis un ou plusieurs CSV (colonnes ticket, produit ou matrice binaire)',
+    'Choisis un ou plusieurs CSV (ticket/produit, matrice binaire ou liste)',
     type='csv',
     accept_multiple_files=True,
 )
@@ -27,41 +27,98 @@ if not fichiers:
 if not fichiers:
     st.stop()
 
-COLONNES_META = {'id', 'achats', 'recence_j', 'panier_dh', 'rachat_30j', 'depense_30j_dh'}
+COLONNES_META = {
+    'id', 'achats', 'recence_j', 'panier_dh', 'rachat_30j', 'depense_30j_dh',
+    'index', 'unnamed: 0', 'date', 'prix', 'price', 'count', 'total'
+}
+
+def lire_csv_auto(f):
+    raw = f.read()
+    if isinstance(raw, str):
+        raw = raw.encode('utf-8-sig')
+    for enc in ('utf-8-sig', 'cp1252', 'latin1'):
+        for sep in (None, ',', ';', '\t', '|'):
+            try:
+                d = pd.read_csv(io.BytesIO(raw), encoding=enc, sep=sep, engine='python')
+                if d.shape[1] >= 2:
+                    return d
+            except Exception:
+                continue
+    return pd.read_csv(io.BytesIO(raw), encoding='latin1')
 
 def extraire_paniers(d, nom_fichier):
-    if {'ticket', 'produit'} <= set(d.columns):
-        return d.groupby('ticket')['produit'].apply(lambda s: list(set(s.dropna()))).tolist(), None
-    id_col = 'ticket' if 'ticket' in d.columns else ('id' if 'id' in d.columns else None)
-    candidats = [c for c in d.columns if c not in COLONNES_META and c != id_col]
-    if id_col and candidats:
-        binaires = {}
-        for c in candidats:
-            s = pd.to_numeric(d[c], errors='coerce')
-            if s.notna().any() and set(s.dropna().unique()).issubset({0, 1}):
-                binaires[c] = s.fillna(0).astype(int)
-        if binaires:
-            paniers = []
-            ids = d[id_col].tolist()
-            for i in range(len(d)):
-                items = [col for col, serie in binaires.items() if serie.iloc[i] == 1]
-                if items:
-                    paniers.append(items)
-            return paniers, f'{nom_fichier} : converti en matrice binaire ({len(binaires)} articles).'
-    return None, f'{nom_fichier} : format non reconnu (ticket/produit ou colonnes binaires 0/1).'
+    cols = {str(c).strip().lower(): c for c in d.columns}
+
+    ticket_aliases = ('ticket', 'transaction', 'panier', 'order_id', 'invoice', 'id_ticket', 'user_id', 'steamid')
+    prod_aliases = ('produit', 'item', 'article', 'jeu', 'game', 'product', 'jeux', 'games', 'tags', 'genres')
+
+    t_col = next((cols[k] for k in ticket_aliases if k in cols), None)
+    p_col = next((cols[k] for k in prod_aliases if k in cols), None)
+
+    if t_col and p_col:
+        paniers = []
+        for _, grp in d.dropna(subset=[t_col, p_col]).groupby(t_col):
+            items = set()
+            for val in grp[p_col]:
+                for part in str(val).replace(';', ',').replace('|', ',').split(','):
+                    p_clean = part.strip()
+                    if p_clean and p_clean.lower() not in {'nan', 'none', 'null'}:
+                        items.add(p_clean)
+            if items:
+                paniers.append(sorted(items))
+        if paniers:
+            return paniers, f'{nom_fichier} : transactions ({t_col}, {p_col}).'
+
+    if p_col and not t_col:
+        paniers = []
+        for val in d[p_col].dropna():
+            items = {
+                part.strip()
+                for part in str(val).replace(';', ',').replace('|', ',').split(',')
+                if part.strip() and part.strip().lower() not in {'nan', 'none', 'null'}
+            }
+            if items:
+                paniers.append(sorted(items))
+        if paniers:
+            return paniers, f'{nom_fichier} : listes par ligne ({p_col}).'
+
+    id_col = cols.get('ticket') or cols.get('id')
+    candidats = [c for c in d.columns if str(c).strip().lower() not in COLONNES_META and c != id_col]
+    binaires = {}
+    for c in candidats:
+        serie = d[c]
+        if serie.dtype == bool:
+            binaires[c] = serie.astype(int)
+            continue
+        num = pd.to_numeric(serie, errors='coerce')
+        vals = set(num.dropna().unique())
+        if vals and vals.issubset({0, 1}):
+            binaires[c] = num.fillna(0).astype(int)
+            continue
+        txt = set(serie.dropna().astype(str).str.strip().str.lower().unique())
+        if txt and txt.issubset({'0', '1', 'true', 'false', 'oui', 'non', 'yes', 'no'}):
+            binaires[c] = serie.astype(str).str.strip().str.lower().isin({'1', 'true', 'oui', 'yes'}).astype(int)
+
+    if binaires:
+        paniers = [
+            [col for col, s in binaires.items() if s.iloc[i] == 1]
+            for i in range(len(d))
+        ]
+        paniers = [p for p in paniers if p]
+        if paniers:
+            return paniers, f'{nom_fichier} : matrice binaire ({len(binaires)} articles).'
+
+    return None, f'{nom_fichier} : format non reconnu. Colonnes : {list(d.columns[:10])}'
 
 bilan, details = [], {}
 for f in fichiers:
-    d = pd.read_csv(f, encoding='utf-8-sig')
+    d = lire_csv_auto(f)
     paniers, info = extraire_paniers(d, f.name)
     if paniers is None:
         st.warning(info)
         continue
-    if info:
-        st.caption(info)
-    if not paniers:
-        st.warning(f'{f.name} : aucun panier non vide.')
-        continue
+    st.caption(info)
+
     te = TransactionEncoder()
     X = pd.DataFrame(te.fit_transform(paniers), columns=te.columns_)
 
@@ -98,6 +155,7 @@ if not bilan:
 
 tableau = pd.DataFrame(bilan).set_index('Jeu')
 st.dataframe(tableau, width='stretch')
+
 st.subheader('Temps d’exécution (ms)')
 st.bar_chart(tableau[['Apriori (ms)', 'FP-Growth (ms)']], stack=False)
 
